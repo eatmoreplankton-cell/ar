@@ -1,0 +1,423 @@
+<!DOCTYPE html>
+<html lang="sk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<title>AR Kamera</title>
+<style>
+  :root { --acc:#7c5cff; --bg:#0b0b12; --txt:#fff; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { margin:0; height:100%; background:#000; color:var(--txt);
+    font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; overflow:hidden; }
+  #stage { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; background:#000; }
+  canvas#out { width:100%; height:100%; object-fit:contain; display:block; }
+  video#cam { position:absolute; width:1px; height:1px; opacity:0; pointer-events:none; }
+
+  #start { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center;
+    justify-content:center; gap:16px; padding:24px; text-align:center;
+    background:radial-gradient(circle at 30% 20%, #2a1f66 0%, var(--bg) 60%); z-index:10; }
+  #start h1 { margin:0; font-size:clamp(28px,6vw,44px); letter-spacing:-.02em; }
+  #start p { margin:0; max-width:420px; opacity:.8; line-height:1.5; }
+  button { font:inherit; color:inherit; cursor:pointer; border:0; }
+  #go { background:var(--acc); padding:14px 28px; border-radius:999px; font-weight:600; font-size:18px;
+    box-shadow:0 8px 30px rgba(124,92,255,.45); }
+  #go:disabled { opacity:.6; }
+  #err { color:#ff8a8a; max-width:420px; font-size:14px; line-height:1.4; min-height:1em; }
+
+  #hud { position:absolute; inset:0; pointer-events:none; display:none; }
+  #status { position:absolute; top:max(12px, env(safe-area-inset-top)); left:50%; transform:translateX(-50%);
+    background:rgba(0,0,0,.55); backdrop-filter:blur(8px); padding:8px 14px; border-radius:999px;
+    font-size:14px; white-space:nowrap; transition:opacity .3s; }
+  #bar { position:absolute; left:0; right:0; bottom:0; padding:10px 0 max(16px, env(safe-area-inset-bottom));
+    background:linear-gradient(transparent, rgba(0,0,0,.7)); pointer-events:auto; }
+  #chips { display:flex; gap:8px; overflow-x:auto; padding:6px 16px 14px; scrollbar-width:none; }
+  #chips::-webkit-scrollbar { display:none; }
+  .chip { flex:0 0 auto; background:rgba(255,255,255,.14); backdrop-filter:blur(8px);
+    padding:9px 14px; border-radius:999px; font-size:15px; white-space:nowrap; border:2px solid transparent; }
+  .chip.on { background:rgba(124,92,255,.85); border-color:#fff; }
+  #row { display:flex; align-items:center; justify-content:center; gap:36px; }
+  #shot { width:72px; height:72px; border-radius:50%; background:#fff; border:5px solid rgba(255,255,255,.5);
+    background-clip:padding-box; }
+  #shot:active { transform:scale(.92); }
+  .round { width:48px; height:48px; border-radius:50%; background:rgba(255,255,255,.16);
+    backdrop-filter:blur(8px); font-size:22px; }
+  #flash { position:absolute; inset:0; background:#fff; opacity:0; pointer-events:none; transition:opacity .35s; }
+  #flash.on { opacity:.85; transition:none; }
+
+  #modal { position:absolute; inset:0; background:rgba(0,0,0,.88); display:none; z-index:20;
+    flex-direction:column; align-items:center; justify-content:center; gap:16px; padding:16px; }
+  #modal img { max-width:100%; max-height:70vh; border-radius:12px; }
+  #modal .btns { display:flex; gap:12px; }
+  #modal a, #modal button { background:var(--acc); padding:12px 22px; border-radius:999px; text-decoration:none;
+    color:#fff; font-weight:600; }
+  #modal button { background:rgba(255,255,255,.18); }
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="out"></canvas>
+  <video id="cam" playsinline muted></video>
+
+  <div id="hud">
+    <div id="status">Načítavam…</div>
+    <div id="bar">
+      <div id="chips"></div>
+      <div id="row">
+        <button class="round" id="flip" title="Prepnúť kameru">🔄</button>
+        <button id="shot" title="Odfotiť" aria-label="Odfotiť"></button>
+        <button class="round" id="mesh" title="Zobraziť/skryť sieť tváre">🕸️</button>
+      </div>
+    </div>
+    <div id="flash"></div>
+  </div>
+
+  <div id="start">
+    <h1>📸 AR Kamera</h1>
+    <p>Aplikácia použije fotoaparat a v reálnom čase pridá AR efekty na tvár (okuliare, koruna, klobúk, psík, cyber maska, konfety). Video sa nikam neodosiela, všetko beží priamo v prehliadači.</p>
+    <button id="go">Zapnúť kameru</button>
+    <div id="err"></div>
+  </div>
+
+  <div id="modal">
+    <img id="photo" alt="Fotka">
+    <div class="btns">
+      <a id="save" download="ar-foto.png">Uložiť</a>
+      <button id="closeModal">Zavrieť</button>
+    </div>
+  </div>
+</div>
+
+<script type="module">
+import { FaceLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+
+const WASM = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm";
+const MODEL = "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task";
+
+const $ = id => document.getElementById(id);
+const video = $("cam"), canvas = $("out"), ctx = canvas.getContext("2d");
+const statusEl = $("status");
+
+const EFFECTS = [
+  { id:"none",    label:"🚫 Bez efektu" },
+  { id:"glasses", label:"🕶️ Okuliare" },
+  { id:"crown",   label:"👑 Koruna" },
+  { id:"gentle",  label:"🎩 Gentleman" },
+  { id:"dog",     label:"🐶 Psík" },
+  { id:"cyber",   label:"🤖 Cyber" },
+  { id:"party",   label:"🎉 Párty" },
+];
+let effect = "glasses";
+let showMesh = false;
+let facing = "user";
+let stream = null, landmarker = null;
+let lastT = -1, lastFaces = [];
+let mirror = true;
+let particles = [];
+
+/* ---------- UI ---------- */
+const chips = $("chips");
+EFFECTS.forEach(e => {
+  const b = document.createElement("button");
+  b.className = "chip" + (e.id === effect ? " on" : "");
+  b.textContent = e.label;
+  b.onclick = () => {
+    effect = e.id;
+    [...chips.children].forEach(c => c.classList.toggle("on", c === b));
+    b.scrollIntoView({ inline:"center", block:"nearest", behavior:"smooth" });
+  };
+  chips.appendChild(b);
+});
+$("mesh").onclick = () => { showMesh = !showMesh; $("mesh").style.background = showMesh ? "rgba(124,92,255,.85)" : ""; };
+$("flip").onclick = async () => { facing = facing === "user" ? "environment" : "user"; await startCamera(); };
+$("shot").onclick = takePhoto;
+$("closeModal").onclick = () => { $("modal").style.display = "none"; };
+
+$("go").onclick = async () => {
+  $("go").disabled = true; $("err").textContent = "";
+  try {
+    if (!navigator.mediaDevices?.getUserMedia)
+      throw new Error("Kamera vyžaduje zabezpečené spojenie (HTTPS) alebo localhost.");
+    await startCamera();
+    $("start").style.display = "none";
+    $("hud").style.display = "block";
+    statusEl.textContent = "Načítavam AR model…";
+    initLandmarker().then(() => { statusEl.textContent = "Nájdi tvár v zábere 🙂"; })
+      .catch(e => { statusEl.textContent = "AR model sa nepodarilo načítať (internet?)"; console.error(e); });
+    requestAnimationFrame(frame);
+  } catch (e) {
+    $("go").disabled = false;
+    $("err").textContent = e.name === "NotAllowedError"
+      ? "Prístup ku kamere bol zamietnutý. Povoľ ho v nastaveniach prehliadača a skús znova."
+      : (e.message || String(e));
+  }
+};
+
+/* ---------- kamera + model ---------- */
+async function startCamera() {
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = await navigator.mediaDevices.getUserMedia({
+    video: { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false
+  });
+  video.srcObject = stream;
+  await video.play();
+  mirror = facing === "user";
+  lastT = -1; lastFaces = [];
+}
+
+async function initLandmarker() {
+  const fileset = await FilesetResolver.forVisionTasks(WASM);
+  const opts = delegate => ({
+    baseOptions: { modelAssetPath: MODEL, delegate },
+    runningMode: "VIDEO", numFaces: 2
+  });
+  try { landmarker = await FaceLandmarker.createFromOptions(fileset, opts("GPU")); }
+  catch { landmarker = await FaceLandmarker.createFromOptions(fileset, opts("CPU")); }
+}
+
+/* ---------- pomocné ---------- */
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+
+function metrics(lm, W, H) {
+  const P = i => ({ x: (mirror ? 1 - lm[i].x : lm[i].x) * W, y: lm[i].y * H });
+  const a = P(33), b = P(263);
+  const l = a.x < b.x ? a : b, r = a.x < b.x ? b : a;
+  const ang = Math.atan2(r.y - l.y, r.x - l.x);
+  const faceW = dist(P(234), P(454));
+  return {
+    lm, P, ang, faceW,
+    eyeC: { x: (l.x + r.x) / 2, y: (l.y + r.y) / 2 },
+    u: dist(l, r),
+    forehead: P(10), nose: P(1), philtrum: P(164),
+    lipTop: P(13), lipBot: P(14),
+    mouthC: { x: (P(13).x + P(14).x) / 2, y: (P(13).y + P(14).y) / 2 },
+    mouthOpen: dist(P(13), P(14)) / faceW,
+  };
+}
+
+function frameAt(pt, ang, scale, fn) {
+  ctx.save(); ctx.translate(pt.x, pt.y); ctx.rotate(ang); ctx.scale(scale, scale);
+  fn(); ctx.restore();
+}
+
+function rr(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+}
+
+/* ---------- efekty ---------- */
+const FX = {
+  glasses(f) {
+    frameAt(f.eyeC, f.ang, f.u, () => {
+      ctx.lineWidth = 0.035; ctx.strokeStyle = "#111";
+      for (const s of [-1, 1]) {
+        const g = ctx.createLinearGradient(0, -0.22, 0, 0.22);
+        g.addColorStop(0, "rgba(20,20,30,.92)"); g.addColorStop(1, "rgba(60,40,90,.85)");
+        rr(s * 0.335 - 0.3, -0.2, 0.6, 0.42, 0.14); ctx.fillStyle = g; ctx.fill(); ctx.stroke();
+        ctx.strokeStyle = "rgba(255,255,255,.55)"; ctx.lineWidth = 0.025;
+        ctx.beginPath(); ctx.moveTo(s * 0.335 - 0.17, -0.08); ctx.lineTo(s * 0.335 - 0.04, -0.14); ctx.stroke();
+        ctx.strokeStyle = "#111"; ctx.lineWidth = 0.035;
+      }
+      ctx.beginPath(); ctx.moveTo(-0.04, -0.06); ctx.lineTo(0.04, -0.06); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(-0.635, -0.06); ctx.lineTo(-0.9, -0.1);
+      ctx.moveTo(0.635, -0.06); ctx.lineTo(0.9, -0.1); ctx.stroke();
+    });
+  },
+  crown(f) {
+    frameAt(f.forehead, f.ang, f.faceW, () => {
+      const g = ctx.createLinearGradient(0, -0.4, 0, 0.03);
+      g.addColorStop(0, "#fff2a8"); g.addColorStop(.5, "#f5c518"); g.addColorStop(1, "#b8860b");
+      ctx.beginPath();
+      ctx.moveTo(-0.4, 0.03); ctx.lineTo(-0.42, -0.32); ctx.lineTo(-0.21, -0.16); ctx.lineTo(0, -0.42);
+      ctx.lineTo(0.21, -0.16); ctx.lineTo(0.42, -0.32); ctx.lineTo(0.4, 0.03); ctx.closePath();
+      ctx.fillStyle = g; ctx.fill(); ctx.lineWidth = 0.012; ctx.strokeStyle = "#8a6508"; ctx.stroke();
+      const jew = [[-0.42, -0.32, "#ff4d6d"], [0, -0.42, "#4dc3ff"], [0.42, -0.32, "#ff4d6d"]];
+      for (const [x, y, c] of jew) { ctx.beginPath(); ctx.arc(x, y, 0.035, 0, 7); ctx.fillStyle = c; ctx.fill(); ctx.stroke(); }
+      for (const x of [-0.2, 0, 0.2]) { ctx.beginPath(); ctx.arc(x, -0.05, 0.027, 0, 7); ctx.fillStyle = "#7cf5b0"; ctx.fill(); ctx.stroke(); }
+    });
+  },
+  gentle(f) {
+    frameAt(f.forehead, f.ang, f.faceW, () => {
+      ctx.fillStyle = "#16161c";
+      rr(-0.33, -0.55, 0.66, 0.54, 0.03); ctx.fill();
+      rr(-0.52, -0.06, 1.04, 0.08, 0.04); ctx.fill();
+      ctx.fillStyle = "#b3202a"; ctx.fillRect(-0.33, -0.16, 0.66, 0.09);
+      ctx.fillStyle = "rgba(255,255,255,.12)"; ctx.fillRect(-0.28, -0.5, 0.05, 0.32);
+    });
+    FX.mustache(f);
+  },
+  mustache(f) {
+    frameAt(f.philtrum, f.ang, f.faceW, () => {
+      ctx.fillStyle = "#2b1a10";
+      for (const s of [1, -1]) {
+        ctx.save(); ctx.scale(s, 1);
+        ctx.beginPath();
+        ctx.moveTo(0, -0.025);
+        ctx.bezierCurveTo(0.06, -0.075, 0.16, -0.06, 0.23, -0.005);
+        ctx.bezierCurveTo(0.29, 0.035, 0.31, -0.02, 0.28, -0.055);
+        ctx.bezierCurveTo(0.30, 0.07, 0.17, 0.085, 0.07, 0.045);
+        ctx.bezierCurveTo(0.04, 0.03, 0.015, 0.035, 0, 0.045);
+        ctx.closePath(); ctx.fill();
+        ctx.restore();
+      }
+    });
+  },
+  dog(f) {
+    frameAt(f.forehead, f.ang, f.faceW, () => {
+      for (const s of [-1, 1]) {
+        ctx.save(); ctx.translate(s * 0.36, -0.1); ctx.rotate(s * 0.5);
+        ctx.fillStyle = "#8b5a2b"; ctx.beginPath(); ctx.ellipse(0, -0.12, 0.12, 0.22, 0, 0, 7); ctx.fill();
+        ctx.fillStyle = "#e8a0a0"; ctx.beginPath(); ctx.ellipse(0, -0.1, 0.06, 0.14, 0, 0, 7); ctx.fill();
+        ctx.restore();
+      }
+    });
+    frameAt(f.nose, f.ang, f.faceW, () => {
+      ctx.fillStyle = "#111"; ctx.beginPath(); ctx.ellipse(0, 0.01, 0.085, 0.06, 0, 0, 7); ctx.fill();
+      ctx.fillStyle = "rgba(255,255,255,.6)"; ctx.beginPath(); ctx.ellipse(-0.03, -0.01, 0.025, 0.012, 0, 0, 7); ctx.fill();
+    });
+    if (f.mouthOpen > 0.04) {
+      const len = Math.min(0.26, f.mouthOpen * 2.2);
+      frameAt(f.lipBot, f.ang, f.faceW, () => {
+        ctx.fillStyle = "#ff6f91"; rr(-0.06, -0.02, 0.12, len, 0.06); ctx.fill();
+        ctx.strokeStyle = "#d24d70"; ctx.lineWidth = 0.008;
+        ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, len * 0.7); ctx.stroke();
+      });
+    }
+  },
+  cyber(f) {
+    const { lm, P } = f;
+    ctx.save();
+    ctx.lineWidth = Math.max(1, f.faceW / 400);
+    ctx.strokeStyle = "rgba(0,255,220,.38)";
+    ctx.beginPath();
+    for (const c of FaceLandmarker.FACE_LANDMARKS_TESSELATION) {
+      const a = P(c.start), b = P(c.end); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y);
+    }
+    ctx.stroke();
+    ctx.strokeStyle = "rgba(0,255,220,.95)"; ctx.lineWidth = Math.max(2, f.faceW / 200);
+    ctx.beginPath();
+    for (const c of FaceLandmarker.FACE_LANDMARKS_FACE_OVAL) {
+      const a = P(c.start), b = P(c.end); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y);
+    }
+    ctx.stroke();
+    // bounding box + scan line
+    let minX = 1e9, minY = 1e9, maxX = -1e9, maxY = -1e9;
+    for (const c of FaceLandmarker.FACE_LANDMARKS_FACE_OVAL) {
+      const p = P(c.start); minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x); minY = Math.min(minY, p.y); maxY = Math.max(maxY, p.y);
+    }
+    const t = (performance.now() % 1800) / 1800;
+    const y = minY + (maxY - minY) * (t < .5 ? t * 2 : 2 - t * 2);
+    const g = ctx.createLinearGradient(0, y - 12, 0, y + 12);
+    g.addColorStop(0, "rgba(0,255,220,0)"); g.addColorStop(.5, "rgba(0,255,220,.9)"); g.addColorStop(1, "rgba(0,255,220,0)");
+    ctx.fillStyle = g; ctx.fillRect(minX - 10, y - 12, maxX - minX + 20, 24);
+    const k = (maxX - minX) * 0.14, pad = 14;
+    ctx.strokeStyle = "#00ffdc"; ctx.lineWidth = 3;
+    for (const [x, yy, dx, dy] of [[minX - pad, minY - pad, 1, 1], [maxX + pad, minY - pad, -1, 1], [minX - pad, maxY + pad, 1, -1], [maxX + pad, maxY + pad, -1, -1]]) {
+      ctx.beginPath(); ctx.moveTo(x + dx * k, yy); ctx.lineTo(x, yy); ctx.lineTo(x, yy + dy * k); ctx.stroke();
+    }
+    ctx.fillStyle = "#00ffdc"; ctx.font = `${Math.max(12, f.faceW / 14)}px ui-monospace,Menlo,monospace`;
+    ctx.textAlign = "left";
+    ctx.fillText(`SCAN ${Math.round(80 + 19 * Math.abs(Math.sin(performance.now() / 700)))}%`, minX - pad, minY - pad - 8);
+    if (lm.length > 473) {
+      for (const i of [468, 473]) {
+        const p = P(i), r = f.faceW * 0.05;
+        const rg = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, r * 2.5);
+        rg.addColorStop(0, "rgba(255,40,60,.95)"); rg.addColorStop(1, "rgba(255,40,60,0)");
+        ctx.fillStyle = rg; ctx.beginPath(); ctx.arc(p.x, p.y, r * 2.5, 0, 7); ctx.fill();
+      }
+    }
+    ctx.restore();
+  },
+  party(f) {
+    frameAt(f.forehead, f.ang, f.faceW, () => {
+      const g = ctx.createLinearGradient(-0.2, 0, 0.2, 0);
+      g.addColorStop(0, "#ff5ea8"); g.addColorStop(.5, "#ffd23f"); g.addColorStop(1, "#4dc3ff");
+      ctx.beginPath(); ctx.moveTo(-0.22, 0.03); ctx.lineTo(0.22, 0.03); ctx.lineTo(0, -0.6); ctx.closePath();
+      ctx.fillStyle = g; ctx.fill();
+      ctx.strokeStyle = "rgba(255,255,255,.7)"; ctx.lineWidth = 0.022;
+      for (const y of [-0.12, -0.26, -0.4]) {
+        const w = 0.22 * (1 - (-y) / 0.6) * 1.0 + 0.0;
+        ctx.beginPath(); ctx.moveTo(-w, y); ctx.lineTo(w, y + 0.06); ctx.stroke();
+      }
+      ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.arc(0, -0.62, 0.05, 0, 7); ctx.fill();
+    });
+    if (f.mouthOpen > 0.06) {
+      const k = f.faceW / 150;
+      for (let i = 0; i < 4; i++) {
+        particles.push({
+          x: f.mouthC.x, y: f.mouthC.y,
+          vx: (Math.random() - .5) * 8 * k, vy: -(3 + Math.random() * 7) * k,
+          g: 0.3 * k, life: 70 + Math.random() * 30, a: Math.random() * 6, va: (Math.random() - .5) * .4,
+          w: (4 + Math.random() * 5) * k, c: `hsl(${Math.random() * 360},90%,60%)`
+        });
+      }
+    }
+  },
+};
+
+function drawParticles() {
+  for (const p of particles) {
+    p.x += p.vx; p.y += p.vy; p.vy += p.g; p.a += p.va; p.life--;
+    ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.a);
+    ctx.globalAlpha = Math.min(1, p.life / 25);
+    ctx.fillStyle = p.c; ctx.fillRect(-p.w / 2, -p.w / 4, p.w, p.w / 2);
+    ctx.restore();
+  }
+  particles = particles.filter(p => p.life > 0).slice(-600);
+}
+
+function drawMesh(f) {
+  ctx.save();
+  ctx.strokeStyle = "rgba(255,255,255,.35)"; ctx.lineWidth = 1; ctx.beginPath();
+  for (const c of FaceLandmarker.FACE_LANDMARKS_TESSELATION) {
+    const a = f.P(c.start), b = f.P(c.end); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y);
+  }
+  ctx.stroke(); ctx.restore();
+}
+
+/* ---------- hlavná slučka ---------- */
+function frame() {
+  requestAnimationFrame(frame);
+  if (video.readyState < 2) return;
+  const W = video.videoWidth, H = video.videoHeight;
+  if (!W) return;
+  if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; }
+
+  ctx.save();
+  if (mirror) { ctx.translate(W, 0); ctx.scale(-1, 1); }
+  ctx.drawImage(video, 0, 0, W, H);
+  ctx.restore();
+
+  if (landmarker && (effect !== "none" || showMesh)) {
+    if (video.currentTime !== lastT) {
+      lastT = video.currentTime;
+      try { lastFaces = landmarker.detectForVideo(video, performance.now()).faceLandmarks || []; }
+      catch (e) { console.error(e); lastFaces = []; }
+    }
+    for (const lm of lastFaces) {
+      const f = metrics(lm, W, H);
+      if (showMesh && effect !== "cyber") drawMesh(f);
+      FX[effect]?.(f);
+    }
+    if (!statusEl.dataset.fixed) statusEl.style.opacity = lastFaces.length ? 0 : 1;
+    if (!lastFaces.length) statusEl.textContent = "Nájdi tvár v zábere 🙂";
+  }
+  drawParticles();
+}
+
+/* ---------- fotka ---------- */
+function takePhoto() {
+  const fl = $("flash"); fl.classList.add("on"); setTimeout(() => fl.classList.remove("on"), 60);
+  canvas.toBlob(blob => {
+    if (!blob) return;
+    const url = URL.createObjectURL(blob);
+    $("photo").src = url; $("save").href = url;
+    $("save").download = `ar-foto-${Date.now()}.png`;
+    $("modal").style.display = "flex";
+  }, "image/png");
+}
+</script>
+</body>
+</html>
