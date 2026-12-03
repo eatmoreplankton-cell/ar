@@ -74,7 +74,7 @@
 
   <div id="start">
     <h1>📸 AR Kamera</h1>
-    <p>Aplikácia použije fotoaparat a v reálnom čase pridá AR efekty na tvár (okuliare, koruna, klobúk, psík, cyber maska, konfety). Video sa nikam neodosiela, všetko beží priamo v prehliadači.</p>
+    <p>Aplikácia použije fotoaparat a v reálnom čase pridá AR efekty na tvár (okuliare, koruna, psík, cyber maska, konfety) aj animované efekty s fyzikou: skákajúca lopta na hlave, brmbolec na pružine, oheň, dúha, planéty, motýle, anjel, vtáčiky a jednorožce. Video sa nikam neodosiela, všetko beží priamo v prehliadači.</p>
     <button id="go">Zapnúť kameru</button>
     <div id="err"></div>
   </div>
@@ -106,6 +106,15 @@ const EFFECTS = [
   { id:"dog",     label:"🐶 Psík" },
   { id:"cyber",   label:"🤖 Cyber" },
   { id:"party",   label:"🎉 Párty" },
+  { id:"ball",    label:"⚽ Skákajúca lopta" },
+  { id:"beanie",  label:"🧶 Brmbolec" },
+  { id:"fire",    label:"🔥 Oheň" },
+  { id:"rainbow", label:"🌈 Dúha" },
+  { id:"planets", label:"🪐 Planéty" },
+  { id:"butterflies", label:"🦋 Motýle" },
+  { id:"angel",   label:"😇 Anjel" },
+  { id:"birds",   label:"🐦 Vtáčiky" },
+  { id:"unicorns", label:"🦄 Jednorožce" },
 ];
 let effect = "glasses";
 let showMesh = false;
@@ -357,6 +366,453 @@ const FX = {
   },
 };
 
+/* ================= fyzika a pokročilé animované efekty ================= */
+const lerp = (a, b, t) => a + (b - a) * t;
+const rnd = (a, b) => a + Math.random() * (b - a);
+let lastNow = performance.now(), frameN = 0;
+let fireP = [];
+const FUR = Array.from({ length: 40 }, () => ({ a: rnd(0, 6.283), d: rnd(0.55, 0.95), r: rnd(0.22, 0.38) }));
+
+// stav jednotlivých tvárí (pozícia lopty, pružiny, čas...)
+const states = [];
+function getState(i) {
+  let s = states[i];
+  if (!s || frameN - s.seen > 15) s = states[i] = {};
+  s.seen = frameN;
+  return s;
+}
+
+// vyhladenie pohybu tváre + vektory "vpravo" a "hore" podľa natočenia hlavy
+function smoothMetrics(s, tf, dt) {
+  const keys = ["forehead", "eyeC", "nose", "philtrum", "lipTop", "lipBot", "mouthC"];
+  const k = 1 - Math.exp(-dt / 0.045);
+  if (!s.sm) {
+    s.sm = {};
+    for (const key of keys) s.sm[key] = { ...tf[key] };
+    s.sm.ang = tf.ang; s.sm.faceW = tf.faceW; s.sm.u = tf.u; s.sm.mouthOpen = tf.mouthOpen;
+  } else {
+    const m = s.sm;
+    for (const key of keys) { m[key].x = lerp(m[key].x, tf[key].x, k); m[key].y = lerp(m[key].y, tf[key].y, k); }
+    let da = tf.ang - m.ang;
+    while (da > Math.PI) da -= 2 * Math.PI;
+    while (da < -Math.PI) da += 2 * Math.PI;
+    m.ang += da * k; m.faceW = lerp(m.faceW, tf.faceW, k); m.u = lerp(m.u, tf.u, k);
+    m.mouthOpen = lerp(m.mouthOpen, tf.mouthOpen, Math.min(1, k * 1.5));
+  }
+  const m = s.sm;
+  return { ...tf, ...m, right: { x: Math.cos(m.ang), y: Math.sin(m.ang) }, up: { x: Math.sin(m.ang), y: -Math.cos(m.ang) } };
+}
+
+// lokálne súradnice hlavy (x vpravo, y dole, v jednotkách šírky tváre) -> obrazovka
+const toScr = (f, C, x, y) => ({
+  x: C.x + (f.right.x * x - f.up.x * y) * f.faceW,
+  y: C.y + (f.right.y * x - f.up.y * y) * f.faceW,
+});
+
+// výrez "všetko okrem tváre" => veci, ktoré sú za hlavou, sú tvárou zakryté
+let ovalNext = null;
+function behindClip(f, W, H) {
+  const conn = FaceLandmarker.FACE_LANDMARKS_FACE_OVAL;
+  if (!ovalNext) ovalNext = new Map(conn.map(c => [c.start, c.end]));
+  ctx.beginPath(); ctx.rect(0, 0, W, H);
+  let i = conn[0].start; const p0 = f.P(i); ctx.moveTo(p0.x, p0.y);
+  for (let n = 0; n < conn.length; n++) {
+    i = ovalNext.get(i); if (i === undefined) break;
+    const p = f.P(i); ctx.lineTo(p.x, p.y);
+  }
+  ctx.closePath(); ctx.clip("evenodd");
+}
+function drawOrbiters(f, items, W, H, orbit) {
+  ctx.save(); behindClip(f, W, H);
+  orbit?.("back");
+  for (const it of items) if (it.z < 0) it.draw();
+  ctx.restore();
+  orbit?.("front");
+  for (const it of items) if (it.z >= 0) it.draw();
+}
+
+function springStep(p, A, k, c, gy, dt) {
+  const n = 3, h = dt / n;
+  for (let i = 0; i < n; i++) {
+    p.vx += (k * (A.x - p.x) - c * p.vx) * h;
+    p.vy += (k * (A.y - p.y) + gy - c * p.vy) * h;
+    p.x += p.vx * h; p.y += p.vy * h;
+  }
+}
+
+function drawBody(kind) {
+  if (kind === "saturn") {
+    ctx.save(); ctx.rotate(-0.4); ctx.lineWidth = 0.28; ctx.strokeStyle = "rgba(240,210,150,.9)";
+    ctx.beginPath(); ctx.ellipse(0, 0, 1.9, 0.5, 0, 0, 7); ctx.stroke(); ctx.restore();
+    const g = ctx.createRadialGradient(-0.35, -0.35, 0.1, 0, 0, 1.1);
+    g.addColorStop(0, "#ffd9a0"); g.addColorStop(1, "#c8782a");
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(0, 0, 1, 0, 7); ctx.fill();
+    ctx.save(); ctx.rotate(-0.4); ctx.lineWidth = 0.28; ctx.strokeStyle = "rgba(240,210,150,.95)";
+    ctx.beginPath(); ctx.ellipse(0, 0, 1.9, 0.5, 0, 0, Math.PI); ctx.stroke(); ctx.restore();
+  } else if (kind === "moon") {
+    const g = ctx.createRadialGradient(-0.3, -0.3, 0.1, 0, 0, 1.1);
+    g.addColorStop(0, "#f1f1f1"); g.addColorStop(1, "#8d8d99");
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(0, 0, 1, 0, 7); ctx.fill();
+    ctx.fillStyle = "rgba(0,0,0,.18)";
+    for (const [x, y, r] of [[-0.3, -0.2, 0.25], [0.35, 0.15, 0.3], [-0.1, 0.5, 0.15]]) { ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill(); }
+  } else {
+    ctx.save(); ctx.shadowColor = "#fff59a"; ctx.shadowBlur = 14; ctx.fillStyle = "#ffe066";
+    ctx.beginPath();
+    for (let i = 0; i < 10; i++) {
+      const a = -Math.PI / 2 + i * Math.PI / 5, r = i % 2 ? 0.55 : 1.5;
+      ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+    }
+    ctx.closePath(); ctx.fill(); ctx.restore();
+  }
+}
+
+function drawButterfly([c1, c2], flap) {
+  ctx.fillStyle = "#2b2233"; rr(-0.07, -0.5, 0.14, 1.0, 0.07); ctx.fill();
+  for (const sg of [-1, 1]) {
+    ctx.save(); ctx.scale(sg * (0.15 + 0.85 * flap), 1);
+    ctx.fillStyle = c1;
+    ctx.beginPath(); ctx.ellipse(0.75, -0.35, 0.75, 0.6, -0.5, 0, 7); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(0.55, 0.5, 0.5, 0.4, 0.5, 0, 7); ctx.fill();
+    ctx.fillStyle = c2; ctx.beginPath(); ctx.arc(0.85, -0.45, 0.22, 0, 7); ctx.fill();
+    ctx.beginPath(); ctx.arc(0.6, 0.55, 0.14, 0, 7); ctx.fill();
+    ctx.restore();
+  }
+  ctx.strokeStyle = "#2b2233"; ctx.lineWidth = 0.05;
+  ctx.beginPath(); ctx.moveTo(-0.03, -0.5); ctx.quadraticCurveTo(-0.2, -0.9, -0.4, -0.95);
+  ctx.moveTo(0.03, -0.5); ctx.quadraticCurveTo(0.2, -0.9, 0.4, -0.95); ctx.stroke();
+}
+
+Object.assign(FX, {
+  /* mäkká lopta skáče po hlave, kĺže, keď nakloníš hlavu, a spadne, ak ju zhodíš */
+  ball(f, s, dt, W, H) {
+    const fw = f.faceW, up = f.up;
+    s.t = (s.t || 0) + dt;
+    const Hc = { x: f.forehead.x - up.x * 0.3 * fw, y: f.forehead.y - up.y * 0.3 * fw };
+    const Rh = 0.42 * fw, R = 0.2 * fw;
+    const hv = s.hcv = s.hcv || { x: 0, y: 0 };
+    if (s.hc) {
+      hv.x = lerp(hv.x, (Hc.x - s.hc.x) / dt, 0.5); hv.y = lerp(hv.y, (Hc.y - s.hc.y) / dt, 0.5);
+      const m = Math.hypot(hv.x, hv.y), lim = 6 * fw;
+      if (m > lim) { hv.x *= lim / m; hv.y *= lim / m; }
+    }
+    s.hc = Hc;
+    const spawn = () => ({ x: Hc.x + up.x * 1.4 * fw, y: Hc.y + up.y * 1.4 * fw, vx: 0, vy: 0, rot: 0, sq: 0, sqa: 0, lost: 0, hop: 0 });
+    const b = s.ball = s.ball || spawn();
+    const n = 3, h = dt / n, g = 5 * fw;
+    for (let k = 0; k < n; k++) {
+      b.vy += g * h; b.x += b.vx * h; b.y += b.vy * h;
+      const dx = b.x - Hc.x, dy = b.y - Hc.y, d = Math.hypot(dx, dy), minD = Rh + R;
+      if (d < minD && d > 1e-3) {
+        const nx = dx / d, ny = dy / d;
+        b.x = Hc.x + nx * minD; b.y = Hc.y + ny * minD;
+        let rx = b.vx - hv.x, ry = b.vy - hv.y;
+        const vn = rx * nx + ry * ny;
+        if (vn < 0) {
+          const e = 0.8;
+          rx -= (1 + e) * vn * nx; ry -= (1 + e) * vn * ny;
+          b.vx = rx + hv.x; b.vy = ry + hv.y;
+          const imp = -vn;
+          if (imp > 0.25 * fw) { b.sq = Math.min(0.38, imp / (5 * fw)); b.sqa = Math.atan2(ny, nx); }
+          if (imp < 0.9 * fw && ny < -0.5 && s.t - b.hop > 0.45) { b.vx += nx * 1.7 * fw; b.vy += ny * 1.7 * fw; b.hop = s.t; }
+        }
+      }
+    }
+    if (b.y > H - R) { b.y = H - R; b.vy = -Math.abs(b.vy) * 0.55; b.vx *= 0.9; }
+    if (b.y > f.nose.y + fw) b.lost += dt; else b.lost = 0;
+    if (b.lost > 1.3 || b.x < -3 * R || b.x > W + 3 * R) Object.assign(b, spawn());
+    b.sq *= Math.exp(-dt * 8);
+    b.rot += (b.vx / R) * dt * 0.6;
+
+    // tieň na hlave
+    const gap = Math.hypot(b.x - Hc.x, b.y - Hc.y) - Rh - R;
+    if (gap < 0.5 * fw) {
+      frameAt({ x: Hc.x + up.x * Rh * 0.92, y: Hc.y + up.y * Rh * 0.92 }, f.ang, fw, () => {
+        ctx.fillStyle = `rgba(0,0,0,${0.28 * (1 - Math.max(0, gap) / (0.5 * fw))})`;
+        ctx.beginPath(); ctx.ellipse(0, 0, 0.17, 0.035, 0, 0, 7); ctx.fill();
+      });
+    }
+    // lopta so squash & stretch
+    ctx.save(); ctx.translate(b.x, b.y);
+    ctx.rotate(b.sqa); ctx.scale(1 - b.sq, 1 + b.sq * 0.8); ctx.rotate(-b.sqa);
+    ctx.beginPath(); ctx.arc(0, 0, R, 0, 7); ctx.clip();
+    ctx.save(); ctx.rotate(b.rot);
+    const cols = ["#ff4d6d", "#ffd23f", "#4dc3ff", "#7cf5b0", "#c77dff", "#ff9f43"];
+    for (let i = 0; i < 6; i++) {
+      ctx.fillStyle = cols[i]; ctx.beginPath(); ctx.moveTo(0, 0);
+      ctx.arc(0, 0, R * 1.1, i * Math.PI / 3, (i + 1) * Math.PI / 3); ctx.closePath(); ctx.fill();
+    }
+    ctx.restore();
+    const gr = ctx.createRadialGradient(-R * 0.35, -R * 0.4, R * 0.1, 0, 0, R * 1.05);
+    gr.addColorStop(0, "rgba(255,255,255,.7)"); gr.addColorStop(0.45, "rgba(255,255,255,0)"); gr.addColorStop(1, "rgba(0,0,0,.38)");
+    ctx.fillStyle = gr; ctx.fillRect(-R, -R, 2 * R, 2 * R);
+    ctx.restore();
+  },
+
+  /* pletená čiapka, brmbolec visí na pružine a hojdá sa pri pohybe hlavy */
+  beanie(f, s, dt) {
+    const fw = f.faceW, up = f.up;
+    const A = { x: f.forehead.x + up.x * 0.47 * fw, y: f.forehead.y + up.y * 0.47 * fw };
+    const p = s.pom = s.pom || { x: A.x, y: A.y, vx: 0, vy: 0 };
+    springStep(p, A, 140, 9, 7 * fw, dt);
+    const dd = Math.hypot(p.x - A.x, p.y - A.y), maxD = 0.4 * fw;
+    if (dd > maxD) { p.x = A.x + (p.x - A.x) * maxD / dd; p.y = A.y + (p.y - A.y) * maxD / dd; }
+
+    frameAt(f.forehead, f.ang, fw, () => {
+      ctx.fillStyle = "#d62839";
+      ctx.beginPath(); ctx.moveTo(-0.45, 0.02); ctx.bezierCurveTo(-0.52, -0.55, 0.52, -0.55, 0.45, 0.02); ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = "rgba(0,0,0,.2)"; ctx.lineWidth = 0.012;
+      for (let i = -4; i <= 4; i++) { ctx.beginPath(); ctx.moveTo(i * 0.05, -0.08); ctx.quadraticCurveTo(i * 0.07, -0.25, i * 0.02, -0.4); ctx.stroke(); }
+      ctx.fillStyle = "#f4f4f4"; rr(-0.48, -0.1, 0.96, 0.14, 0.05); ctx.fill();
+      ctx.strokeStyle = "rgba(0,0,0,.12)";
+      for (let i = -9; i <= 9; i++) { ctx.beginPath(); ctx.moveTo(i * 0.05, -0.09); ctx.lineTo(i * 0.05, 0.03); ctx.stroke(); }
+    });
+    const apex = { x: f.forehead.x + up.x * 0.41 * fw, y: f.forehead.y + up.y * 0.41 * fw };
+    ctx.strokeStyle = "#d62839"; ctx.lineWidth = fw * 0.03; ctx.lineCap = "round";
+    ctx.beginPath(); ctx.moveTo(apex.x, apex.y); ctx.lineTo(p.x, p.y); ctx.stroke();
+    const R = 0.11 * fw;
+    ctx.save(); ctx.translate(p.x, p.y);
+    ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.arc(0, 0, R * 0.85, 0, 7); ctx.fill();
+    FUR.forEach((u, i) => {
+      ctx.fillStyle = i % 3 ? "#ffffff" : "#e3e6f4";
+      ctx.beginPath(); ctx.arc(Math.cos(u.a) * R * u.d, Math.sin(u.a) * R * u.d, R * u.r, 0, 7); ctx.fill();
+    });
+    const sh = ctx.createRadialGradient(-R * 0.3, -R * 0.3, R * 0.2, 0, 0, R * 1.3);
+    sh.addColorStop(0, "rgba(255,255,255,0)"); sh.addColorStop(1, "rgba(70,70,130,.3)");
+    ctx.fillStyle = sh; ctx.beginPath(); ctx.arc(0, 0, R * 1.25, 0, 7); ctx.fill();
+    ctx.restore();
+  },
+
+  /* horiace vlasy + chrlenie ohňa po otvorení úst */
+  fire(f, s, dt) {
+    const fw = f.faceW, up = f.up, rt = f.right, v = s.vel || { x: 0, y: 0 };
+    const cnt = Math.max(1, Math.round(dt * 900));
+    for (let i = 0; i < cnt; i++) {
+      const u0 = rnd(-0.36, 0.36), lift = 0.12 - 0.9 * u0 * u0;
+      const sp = rnd(0.8, 2.2), sd = rnd(-0.35, 0.35);
+      fireP.push({
+        x: f.forehead.x + (rt.x * u0 + up.x * lift) * fw, y: f.forehead.y + (rt.y * u0 + up.y * lift) * fw,
+        vx: (up.x * sp + rt.x * sd) * fw + v.x * 0.6, vy: (up.y * sp + rt.y * sd) * fw + v.y * 0.6,
+        t: 0, life: rnd(0.55, 1.0), size: rnd(0.08, 0.16) * fw, seed: rnd(0, 6), fw, breath: false,
+      });
+    }
+    if (f.mouthOpen > 0.06) {
+      const c2 = Math.max(1, Math.round(dt * 700));
+      for (let i = 0; i < c2; i++) {
+        const sp = rnd(2.2, 4.2), sd = rnd(-0.5, 0.5);
+        fireP.push({
+          x: f.mouthC.x, y: f.mouthC.y,
+          vx: (-up.x * sp + rt.x * sd) * fw + v.x, vy: (-up.y * sp + rt.y * sd) * fw + v.y,
+          t: 0, life: rnd(0.35, 0.7), size: rnd(0.05, 0.1) * fw, seed: rnd(0, 6), fw, breath: true,
+        });
+      }
+    }
+    if (fireP.length > 1400) fireP.splice(0, fireP.length - 1400);
+  },
+
+  /* dúha vychádza z úst, keď ich otvoríš */
+  rainbow(f, s, dt) {
+    const fw = f.faceW, up = f.up, rt = f.right, v = s.vel || { x: 0, y: 0 };
+    const rb = s.rb = s.rb || [];
+    const emit = f.mouthOpen > 0.05;
+    if (emit) {
+      rb.push({
+        x: f.mouthC.x, y: f.mouthC.y,
+        vx: -up.x * 1.9 * fw + rt.x * rnd(-0.08, 0.08) * fw + v.x * 0.3,
+        vy: -up.y * 1.9 * fw + rt.y * rnd(-0.08, 0.08) * fw + v.y * 0.3,
+        age: 0, brk: !s.rbEmit,
+      });
+    }
+    s.rbEmit = emit;
+    for (const p of rb) { p.vy += 3.2 * fw * dt; p.x += p.vx * dt; p.y += p.vy * dt; p.age += dt; }
+    while (rb.length && rb[0].age > 1.4) rb.shift();
+    const cols = ["#ff2d55", "#ff9500", "#ffd60a", "#34c759", "#00c7ff", "#5e5ce6", "#bf5af2"];
+    ctx.save(); ctx.lineCap = "round";
+    for (let ci = 0; ci < 7; ci++) {
+      ctx.strokeStyle = cols[ci];
+      for (let i = 1; i < rb.length; i++) {
+        const a = rb[i - 1], b = rb[i];
+        if (b.brk) continue;
+        const dx = b.x - a.x, dy = b.y - a.y, L = Math.hypot(dx, dy) || 1;
+        const w = (0.012 + 0.016 * b.age) * fw, off = (ci - 3) * w;
+        ctx.globalAlpha = Math.max(0, 1 - b.age / 1.4); ctx.lineWidth = w * 1.3;
+        ctx.beginPath();
+        ctx.moveTo(a.x - dy / L * off, a.y + dx / L * off); ctx.lineTo(b.x - dy / L * off, b.y + dx / L * off);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  },
+
+  /* planéty a hviezda obiehajú okolo hlavy (zadná polovica dráhy je za hlavou) */
+  planets(f, s, dt, W, H) {
+    s.t = (s.t || 0) + dt;
+    const fw = f.faceW, C = f.forehead, Rx = 0.62, Ry = 0.17;
+    const bodies = [{ ph: 0, k: "saturn", r: 0.1 }, { ph: 2.1, k: "moon", r: 0.055 }, { ph: 4.2, k: "star", r: 0.05 }];
+    const items = bodies.map(b => {
+      const th = s.t * 1.5 + b.ph, z = Math.sin(th);
+      const p = toScr(f, C, Rx * Math.cos(th), Ry * z);
+      return { z, draw: () => frameAt(p, f.ang, fw * b.r * (1 + 0.3 * z), () => drawBody(b.k)) };
+    });
+    const orbit = part => frameAt(C, f.ang, fw, () => {
+      ctx.beginPath();
+      if (part === "back") ctx.ellipse(0, 0, Rx, Ry, 0, Math.PI, 2 * Math.PI); else ctx.ellipse(0, 0, Rx, Ry, 0, 0, Math.PI);
+      ctx.lineWidth = 0.01; ctx.strokeStyle = "rgba(255,255,255,.55)"; ctx.stroke();
+    });
+    drawOrbiters(f, items, W, H, orbit);
+  },
+
+  /* motýle lietajúce okolo hlavy s mávaním krídel */
+  butterflies(f, s, dt, W, H) {
+    s.t = (s.t || 0) + dt;
+    const fw = f.faceW;
+    const cols = [["#ff7eb6", "#ffd1e8"], ["#7c5cff", "#d4c8ff"], ["#ffb703", "#fff1b8"], ["#00c2ff", "#c9f1ff"], ["#34c759", "#d6ffe9"]];
+    const items = cols.map((c, i) => {
+      const ph = i * 1.3, sp = 0.8 + i * 0.17;
+      const x = 0.75 * Math.sin(sp * s.t + ph), y = -0.2 + 0.45 * Math.sin(0.6 * sp * s.t + 2 * ph);
+      const z = Math.cos(sp * s.t + ph), p = toScr(f, f.forehead, x, y);
+      const flap = Math.abs(Math.cos(s.t * (11 + i) + ph));
+      return { z, draw: () => frameAt(p, f.ang + 0.25 * Math.cos(sp * s.t + ph), fw * 0.085 * (1 + 0.3 * z), () => drawButterfly(c, flap)) };
+    });
+    drawOrbiters(f, items, W, H);
+  },
+
+  /* svätožiara na pružine (hojdá sa) + mávajúce krídla */
+  angel(f, s, dt, W, H) {
+    s.t = (s.t || 0) + dt;
+    const fw = f.faceW, up = f.up, lift = 0.34 + 0.025 * Math.sin(s.t * 2.6);
+    const A = { x: f.forehead.x + up.x * lift * fw, y: f.forehead.y + up.y * lift * fw };
+    const hl = s.halo = s.halo || { x: A.x, y: A.y, vx: 0, vy: 0 };
+    springStep(hl, A, 70, 5.5, 0, dt);
+    const tilt = Math.max(-0.5, Math.min(0.5, (hl.x - A.x) / fw * 2.2));
+    const flap = Math.sin(s.t * 3.2) * 0.14;
+
+    ctx.save(); behindClip(f, W, H);
+    for (const sg of [-1, 1]) {
+      frameAt(toScr(f, f.eyeC, sg * 0.62, 1.0), f.ang, fw, () => {
+        ctx.scale(sg, 1);
+        for (let k = 5; k >= 0; k--) {
+          ctx.save(); ctx.rotate(-0.1 - k * 0.19 - flap);
+          const len = 1.0 - k * 0.04, g = ctx.createLinearGradient(0, 0, len, 0);
+          g.addColorStop(0, "rgba(255,255,255,.95)"); g.addColorStop(1, "rgba(190,215,255,.9)");
+          ctx.fillStyle = g; ctx.strokeStyle = "rgba(150,180,230,.8)"; ctx.lineWidth = 0.008;
+          ctx.beginPath(); ctx.ellipse(len / 2, 0, len / 2, 0.075, 0, 0, 7); ctx.fill(); ctx.stroke();
+          ctx.restore();
+        }
+      });
+    }
+    ctx.restore();
+
+    frameAt(hl, f.ang + tilt, fw, () => {
+      ctx.shadowColor = "#ffe066"; ctx.shadowBlur = 20;
+      ctx.strokeStyle = "#ffcf33"; ctx.lineWidth = 0.05;
+      ctx.beginPath(); ctx.ellipse(0, 0, 0.3, 0.075, 0, 0, 7); ctx.stroke();
+      ctx.shadowBlur = 0; ctx.strokeStyle = "rgba(255,255,255,.8)"; ctx.lineWidth = 0.012;
+      ctx.beginPath(); ctx.ellipse(0, -0.008, 0.3, 0.068, 0, Math.PI * 1.1, Math.PI * 1.7); ctx.stroke();
+    });
+  },
+});
+
+function drawBird(col, flap) {
+  ctx.fillStyle = col;
+  ctx.beginPath(); ctx.moveTo(-0.8, -0.1); ctx.lineTo(-1.8, -0.5); ctx.lineTo(-1.65, 0.2); ctx.closePath(); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(0, 0, 1.0, 0.6, 0, 0, 7); ctx.fill();
+  ctx.beginPath(); ctx.arc(0.95, -0.35, 0.42, 0, 7); ctx.fill();
+  ctx.fillStyle = "#ffb703"; ctx.beginPath(); ctx.moveTo(1.3, -0.45); ctx.lineTo(1.8, -0.27); ctx.lineTo(1.3, -0.16); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = "#111"; ctx.beginPath(); ctx.arc(1.08, -0.43, 0.07, 0, 7); ctx.fill();
+  ctx.fillStyle = "rgba(255,255,255,.35)"; ctx.beginPath(); ctx.ellipse(0.1, 0.25, 0.6, 0.25, 0, 0, 7); ctx.fill();
+  ctx.save(); ctx.translate(-0.1, -0.2); ctx.scale(1, flap);
+  ctx.fillStyle = col; ctx.strokeStyle = "rgba(0,0,0,.25)"; ctx.lineWidth = 0.05;
+  ctx.beginPath(); ctx.ellipse(-0.1, -0.8, 0.45, 0.9, 0.15, 0, 7); ctx.fill(); ctx.stroke();
+  ctx.restore();
+}
+
+function drawUnicorn(flap, t) {
+  const rb = ["#ff2d55", "#ff9500", "#ffd60a", "#34c759", "#00c7ff", "#bf5af2"];
+  ctx.lineCap = "round";
+  // chvost
+  ctx.lineWidth = 0.13;
+  rb.forEach((c, i) => {
+    ctx.strokeStyle = c; ctx.beginPath(); ctx.moveTo(-0.95, -0.1);
+    ctx.quadraticCurveTo(-1.55, 0.1 + i * 0.07 + 0.15 * Math.sin(t * 6 + i), -1.45, 0.75 + i * 0.05); ctx.stroke();
+  });
+  // krídlo za telom
+  ctx.save(); ctx.translate(-0.05, -0.35); ctx.scale(1, flap);
+  ctx.fillStyle = "rgba(255,190,230,.9)"; ctx.strokeStyle = "rgba(220,120,190,.9)"; ctx.lineWidth = 0.05;
+  ctx.beginPath(); ctx.ellipse(-0.1, -0.7, 0.5, 0.85, 0.3, 0, 7); ctx.fill(); ctx.stroke();
+  ctx.restore();
+  // nohy
+  ctx.strokeStyle = "#fff"; ctx.lineWidth = 0.2;
+  [[-0.65, -1], [-0.3, 1], [0.35, -1], [0.7, 1]].forEach(([x, d]) => {
+    ctx.beginPath(); ctx.moveTo(x, 0.35); ctx.lineTo(x + d * 0.25 * Math.sin(t * 6), 0.95); ctx.stroke();
+  });
+  ctx.fillStyle = "#6b6b88";
+  // telo + krk + hlava
+  ctx.fillStyle = "#fff"; ctx.strokeStyle = "#d4d4ea"; ctx.lineWidth = 0.05;
+  ctx.beginPath(); ctx.ellipse(0, 0, 1.0, 0.55, 0, 0, 7); ctx.fill(); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(0.5, -0.3); ctx.lineTo(0.95, -1.05); ctx.lineTo(1.3, -0.8); ctx.lineTo(0.9, 0.1); ctx.closePath(); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(1.35, -0.95, 0.45, 0.28, 0.45, 0, 7); ctx.fill(); ctx.stroke();
+  // roh
+  ctx.fillStyle = "#ffd23f"; ctx.beginPath(); ctx.moveTo(1.15, -1.12); ctx.lineTo(1.5, -1.95); ctx.lineTo(1.4, -1.05); ctx.closePath(); ctx.fill();
+  // hriva
+  ctx.lineWidth = 0.12;
+  rb.forEach((c, i) => {
+    ctx.strokeStyle = c; ctx.beginPath(); ctx.moveTo(1.0 - i * 0.07, -1.15 + i * 0.02);
+    ctx.quadraticCurveTo(0.6 - i * 0.07, -0.9 + 0.1 * Math.sin(t * 5 + i), 0.4 - i * 0.07, -0.3 + i * 0.05); ctx.stroke();
+  });
+  // oko
+  ctx.fillStyle = "#222"; ctx.beginPath(); ctx.arc(1.45, -0.98, 0.06, 0, 7); ctx.fill();
+}
+
+Object.assign(FX, {
+  /* vtáčiky poletujú okolo hlavy */
+  birds(f, s, dt, W, H) {
+    s.t = (s.t || 0) + dt;
+    const fw = f.faceW;
+    const cols = ["#4dc3ff", "#ff7eb6", "#ffd23f", "#7cf5b0", "#c77dff", "#ff9f43"];
+    const items = cols.map((c, i) => {
+      const ph = i * 1.05, sp = 0.7 + i * 0.13, th = sp * s.t + ph;
+      const x = 0.85 * Math.sin(th), y = -0.25 + 0.5 * Math.sin(0.7 * sp * s.t + 1.7 * ph);
+      const z = Math.cos(th), dir = Math.cos(th) >= 0 ? 1 : -1, p = toScr(f, f.forehead, x, y);
+      const flap = Math.sin(s.t * (14 + i) + ph);
+      return { z, draw: () => frameAt(p, f.ang + 0.15 * Math.sin(s.t * 3 + ph), fw * 0.05 * (1 + 0.3 * z), () => { ctx.scale(dir, 1); drawBird(c, flap); }) };
+    });
+    drawOrbiters(f, items, W, H);
+  },
+
+  /* lietajúce jednorožce s dúhovou hrivou */
+  unicorns(f, s, dt, W, H) {
+    s.t = (s.t || 0) + dt;
+    const fw = f.faceW;
+    const items = [0, 1, 2].map(i => {
+      const ph = i * 2.1, th = 0.75 * s.t + ph;
+      const x = 0.95 * Math.sin(th), y = -0.15 + 0.35 * Math.sin(0.5 * s.t + 1.3 * ph) - 0.1 * Math.cos(th);
+      const z = Math.cos(th), dir = z >= 0 ? 1 : -1, p = toScr(f, f.forehead, x, y);
+      const flap = Math.sin(s.t * 7 + ph);
+      return { z, draw: () => frameAt(p, f.ang + 0.1 * Math.sin(s.t * 2 + ph), fw * 0.085 * (1 + 0.3 * z), () => { ctx.scale(dir, 1); drawUnicorn(flap, s.t + ph); }) };
+    });
+    drawOrbiters(f, items, W, H);
+  },
+});
+
+function drawFire(dt) {
+  ctx.save(); ctx.globalCompositeOperation = "lighter";
+  for (const p of fireP) {
+    p.t += dt;
+    const a = p.t / p.life;
+    if (a >= 1) { p.dead = true; continue; }
+    p.vx += Math.sin(p.t * 14 + p.seed) * p.size * 6 * dt;
+    if (!p.breath) p.vy -= p.fw * 1.2 * dt;
+    const drag = 1 - 1.2 * dt; p.vx *= drag; p.vy *= drag;
+    p.x += p.vx * dt; p.y += p.vy * dt;
+    const g = a < 0.5 ? 240 - (a / 0.5) * 130 : 110 - (a - 0.5) * 2 * 90;
+    const b = a < 0.25 ? 160 * (1 - a / 0.25) : 0;
+    ctx.fillStyle = `rgba(255,${g | 0},${b | 0},${(1 - a) * 0.55})`;
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.size * (1 - a * 0.7), 0, 7); ctx.fill();
+  }
+  fireP = fireP.filter(p => !p.dead);
+  ctx.restore();
+}
+
 function drawParticles() {
   for (const p of particles) {
     p.x += p.vx; p.y += p.vy; p.vy += p.g; p.a += p.va; p.life--;
@@ -380,6 +836,9 @@ function drawMesh(f) {
 /* ---------- hlavná slučka ---------- */
 function frame() {
   requestAnimationFrame(frame);
+  const now = performance.now();
+  const dt = Math.min(0.05, Math.max(0.001, (now - lastNow) / 1000));
+  lastNow = now; frameN++;
   if (video.readyState < 2) return;
   const W = video.videoWidth, H = video.videoHeight;
   if (!W) return;
@@ -393,17 +852,26 @@ function frame() {
   if (landmarker && (effect !== "none" || showMesh)) {
     if (video.currentTime !== lastT) {
       lastT = video.currentTime;
-      try { lastFaces = landmarker.detectForVideo(video, performance.now()).faceLandmarks || []; }
+      try { lastFaces = (landmarker.detectForVideo(video, performance.now()).faceLandmarks || []).map(lm => metrics(lm, W, H)); }
       catch (e) { console.error(e); lastFaces = []; }
     }
-    for (const lm of lastFaces) {
-      const f = metrics(lm, W, H);
-      if (showMesh && effect !== "cyber") drawMesh(f);
-      FX[effect]?.(f);
-    }
+    lastFaces.forEach((tf, i) => {
+      const s = getState(i);
+      const f = smoothMetrics(s, tf, dt);
+      // rýchlosť hlavy (px/s) – efekty ju využívajú na zotrvačnosť
+      if (s.prevF) {
+        s.vel = s.vel || { x: 0, y: 0 };
+        s.vel.x = lerp(s.vel.x, (f.forehead.x - s.prevF.x) / dt, 0.3);
+        s.vel.y = lerp(s.vel.y, (f.forehead.y - s.prevF.y) / dt, 0.3);
+      }
+      s.prevF = { x: f.forehead.x, y: f.forehead.y };
+      if (showMesh && effect !== "cyber") drawMesh(tf);
+      FX[effect]?.(f, s, dt, W, H);
+    });
     if (!statusEl.dataset.fixed) statusEl.style.opacity = lastFaces.length ? 0 : 1;
     if (!lastFaces.length) statusEl.textContent = "Nájdi tvár v zábere 🙂";
   }
+  if (fireP.length) drawFire(dt);
   drawParticles();
 }
 
