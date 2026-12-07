@@ -74,7 +74,7 @@
 
   <div id="start">
     <h1>📸 AR Kamera</h1>
-    <p>Aplikácia použije fotoaparat a v reálnom čase pridá AR efekty na tvár (okuliare, koruna, psík, cyber maska, konfety) aj animované efekty s fyzikou: skákajúca lopta na hlave, brmbolec na pružine, oheň, dúha, planéty, motýle, anjel, vtáčiky a jednorožce. Video sa nikam neodosiela, všetko beží priamo v prehliadači.</p>
+    <p>Aplikácia použije fotoaparat a v reálnom čase pridá AR efekty na tvár (okuliare, koruna, psík, cyber maska, konfety) aj animované efekty s fyzikou: skákajúca lopta na hlave, brmbolec na pružine, oheň, dúha, planéty, motýle, anjel, vtáčiky, jednorožce a zvieracie masky (mačka, zajac, líška, medveď, panda, sob, žaba, včely, rybičky). Video sa nikam neodosiela, všetko beží priamo v prehliadači.</p>
     <button id="go">Zapnúť kameru</button>
     <div id="err"></div>
   </div>
@@ -115,8 +115,22 @@ const EFFECTS = [
   { id:"angel",   label:"😇 Anjel" },
   { id:"birds",   label:"🐦 Vtáčiky" },
   { id:"unicorns", label:"🦄 Jednorožce" },
+  { id:"cat",     label:"🐱 Mačka" },
+  { id:"rabbit",  label:"🐰 Zajac" },
+  { id:"fox",     label:"🦊 Líška" },
+  { id:"bear",    label:"🐻 Medveď" },
+  { id:"panda",   label:"🐼 Panda" },
+  { id:"reindeer", label:"🦌 Sob Rudolf" },
+  { id:"frog",    label:"🐸 Žaba" },
+  { id:"bees",    label:"🐝 Včely" },
+  { id:"fish",    label:"🐠 Rybičky" },
 ];
-let effect = "glasses";
+// náhodné poradie efektov pri každom načítaní (prvé zostáva "Bez efektu")
+for (let i = EFFECTS.length - 1; i > 1; i--) {
+  const j = 1 + Math.floor(Math.random() * i);
+  [EFFECTS[i], EFFECTS[j]] = [EFFECTS[j], EFFECTS[i]];
+}
+let effect = EFFECTS[1].id;
 let showMesh = false;
 let facing = "user";
 let stream = null, landmarker = null;
@@ -794,6 +808,272 @@ Object.assign(FX, {
   },
 });
 
+/* ================= zvieracie efekty ================= */
+let bubbles = [];
+
+// mäkké ucho / chvost: zúžený tvar medzi základňou b a špičkou t
+function softEar(b, t, w0, w1, outer, inner) {
+  const dx = t.x - b.x, dy = t.y - b.y, L = Math.hypot(dx, dy) || 1, nx = -dy / L, ny = dx / L;
+  const path = (tt, k) => {
+    const mx = (b.x + tt.x) / 2, my = (b.y + tt.y) / 2;
+    ctx.beginPath();
+    ctx.moveTo(b.x - nx * w0 * k, b.y - ny * w0 * k);
+    ctx.quadraticCurveTo(mx - nx * w1 * k, my - ny * w1 * k, tt.x, tt.y);
+    ctx.quadraticCurveTo(mx + nx * w1 * k, my + ny * w1 * k, b.x + nx * w0 * k, b.y + ny * w0 * k);
+    ctx.closePath();
+  };
+  ctx.fillStyle = outer; path(t, 1); ctx.fill();
+  if (inner) {
+    const t2 = { x: b.x + dx * 0.82, y: b.y + dy * 0.82 };
+    ctx.fillStyle = inner; path(t2, 0.5); ctx.fill();
+  }
+}
+
+// trojuholníkové ucho (mačka, líška) v lokálnom rámci čela
+function triEar(side, tw, outer, inner, tipCol) {
+  ctx.save(); ctx.translate(side * 0.3, -0.03); ctx.rotate(side * 0.22 + tw);
+  ctx.fillStyle = outer; ctx.beginPath(); ctx.moveTo(-0.16, 0.02); ctx.lineTo(0, -0.46); ctx.lineTo(0.16, 0.02); ctx.closePath(); ctx.fill();
+  if (tipCol) { ctx.fillStyle = tipCol; ctx.beginPath(); ctx.moveTo(-0.045, -0.34); ctx.lineTo(0, -0.46); ctx.lineTo(0.045, -0.34); ctx.closePath(); ctx.fill(); }
+  ctx.fillStyle = inner; ctx.beginPath(); ctx.moveTo(-0.085, 0.0); ctx.lineTo(0, -0.31); ctx.lineTo(0.085, 0.0); ctx.closePath(); ctx.fill();
+  ctx.restore();
+}
+
+function whiskers(f, col, sway) {
+  frameAt(f.nose, f.ang, f.faceW, () => {
+    ctx.strokeStyle = col; ctx.lineWidth = 0.009; ctx.lineCap = "round";
+    ctx.shadowColor = "rgba(0,0,0,.55)"; ctx.shadowBlur = 3;
+    for (const sd of [-1, 1]) for (const j of [-1, 0, 1]) {
+      ctx.beginPath(); ctx.moveTo(sd * 0.14, 0.05 + j * 0.02);
+      ctx.quadraticCurveTo(sd * 0.36, 0.04 + j * 0.06 + sway, sd * 0.64, 0.05 + j * 0.13 + sway * 2); ctx.stroke();
+    }
+  });
+}
+
+function drawBee(flap) {
+  ctx.fillStyle = "rgba(255,255,255,.78)"; ctx.strokeStyle = "rgba(120,160,200,.85)"; ctx.lineWidth = 0.06;
+  ctx.save(); ctx.translate(-0.1, -0.5); ctx.scale(1, 0.3 + 0.7 * flap);
+  ctx.beginPath(); ctx.ellipse(-0.1, -0.7, 0.5, 0.9, 0.3, 0, 7); ctx.fill(); ctx.stroke(); ctx.restore();
+  ctx.save(); ctx.beginPath(); ctx.ellipse(0, 0, 1.1, 0.75, 0, 0, 7); ctx.clip();
+  ctx.fillStyle = "#ffcc1a"; ctx.fillRect(-2, -2, 4, 4);
+  ctx.fillStyle = "#222"; ctx.fillRect(-0.7, -1, 0.3, 2); ctx.fillRect(-0.05, -1, 0.3, 2); ctx.fillRect(0.6, -1, 0.25, 2);
+  ctx.restore();
+  ctx.fillStyle = "#222"; ctx.beginPath(); ctx.arc(1.15, -0.05, 0.45, 0, 7); ctx.fill();
+  ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.arc(1.3, -0.15, 0.13, 0, 7); ctx.fill();
+  ctx.fillStyle = "#222"; ctx.beginPath(); ctx.arc(1.33, -0.15, 0.06, 0, 7); ctx.fill();
+  ctx.strokeStyle = "#222"; ctx.lineWidth = 0.07; ctx.lineCap = "round";
+  ctx.beginPath(); ctx.moveTo(1.3, -0.45); ctx.quadraticCurveTo(1.5, -0.8, 1.8, -0.75); ctx.stroke();
+  ctx.fillStyle = "#222"; ctx.beginPath(); ctx.moveTo(-1.1, -0.12); ctx.lineTo(-1.55, 0); ctx.lineTo(-1.1, 0.12); ctx.closePath(); ctx.fill();
+}
+
+function drawFish(col, sw) {
+  ctx.fillStyle = col;
+  ctx.save(); ctx.translate(-0.85, 0); ctx.rotate(sw * 0.45);
+  ctx.beginPath(); ctx.moveTo(0.1, 0); ctx.lineTo(-0.8, -0.55); ctx.lineTo(-0.65, 0); ctx.lineTo(-0.8, 0.55); ctx.closePath(); ctx.fill(); ctx.restore();
+  ctx.beginPath(); ctx.ellipse(0, 0, 1.0, 0.62, 0, 0, 7); ctx.fill();
+  ctx.fillStyle = "rgba(255,255,255,.35)"; ctx.beginPath(); ctx.ellipse(0.1, 0.22, 0.7, 0.25, 0, 0, 7); ctx.fill();
+  ctx.fillStyle = "rgba(0,0,0,.18)"; ctx.fillRect(-0.15, -0.6, 0.12, 1.2); ctx.fillRect(0.2, -0.58, 0.1, 1.16);
+  ctx.fillStyle = col; ctx.beginPath(); ctx.moveTo(-0.2, -0.55); ctx.quadraticCurveTo(0.1, -1.0, 0.45, -0.5); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.arc(0.62, -0.1, 0.17, 0, 7); ctx.fill();
+  ctx.fillStyle = "#111"; ctx.beginPath(); ctx.arc(0.66, -0.1, 0.09, 0, 7); ctx.fill();
+}
+
+Object.assign(FX, {
+  /* mačka: uši sa občas zachvejú, ružový nos, fúziky */
+  cat(f, s, dt) {
+    s.t = (s.t || 0) + dt;
+    s.tw = (s.tw || 0) * Math.exp(-3 * dt);
+    if (!(s.nextTw > s.t)) { s.tw = 1; s.nextTw = s.t + rnd(1.5, 4); }
+    const tw = 0.3 * Math.sin(s.t * 40) * s.tw;
+    frameAt(f.forehead, f.ang, f.faceW, () => { triEar(-1, tw, "#6b6f80", "#ffb3c7"); triEar(1, -tw, "#6b6f80", "#ffb3c7"); });
+    frameAt(f.nose, f.ang, f.faceW, () => {
+      ctx.fillStyle = "#ff8fa3"; ctx.beginPath(); ctx.moveTo(-0.05, -0.03); ctx.lineTo(0.05, -0.03); ctx.lineTo(0, 0.03); ctx.closePath(); ctx.fill();
+    });
+    whiskers(f, "#ffffff", Math.sin(s.t * 3) * 0.01);
+  },
+
+  /* zajac: dlhé ovisnuté uši na pružinách (hádžu sa pri pohybe hlavy) + zúbky */
+  rabbit(f, s, dt) {
+    const fw = f.faceW, up = f.up, rt = f.right, L = 0.8 * fw;
+    s.ears = s.ears || [];
+    [-1, 1].forEach((sd, i) => {
+      const b = { x: f.forehead.x + rt.x * sd * 0.2 * fw, y: f.forehead.y + rt.y * sd * 0.2 * fw };
+      const A = { x: b.x + up.x * L + rt.x * sd * 0.12 * fw, y: b.y + up.y * L + rt.y * sd * 0.12 * fw };
+      const p = s.ears[i] = s.ears[i] || { x: A.x, y: A.y, vx: 0, vy: 0 };
+      springStep(p, A, 40, 4.5, 3.5 * fw, dt);
+      const dx = p.x - b.x, dy = p.y - b.y, d = Math.hypot(dx, dy) || 1;
+      p.x = b.x + dx * L / d; p.y = b.y + dy * L / d;
+      softEar(b, p, 0.07 * fw, 0.12 * fw, "#f2f2f7", "#ffb3c7");
+    });
+    frameAt(f.nose, f.ang, f.faceW, () => { ctx.fillStyle = "#ff8fa3"; ctx.beginPath(); ctx.ellipse(0, 0, 0.045, 0.03, 0, 0, 7); ctx.fill(); });
+    frameAt(f.lipTop, f.ang, f.faceW, () => {
+      ctx.fillStyle = "#fff"; ctx.strokeStyle = "#c9c9d6"; ctx.lineWidth = 0.008;
+      rr(-0.047, 0.0, 0.044, 0.08, 0.012); ctx.fill(); ctx.stroke();
+      rr(0.003, 0.0, 0.044, 0.08, 0.012); ctx.fill(); ctx.stroke();
+    });
+    whiskers(f, "#ffffff", 0);
+  },
+
+  /* líška: špicaté uši s tmavými koncami, čierny nos a nadýchaný chvost, ktorý vrtí */
+  fox(f, s, dt) {
+    s.t = (s.t || 0) + dt;
+    const fw = f.faceW;
+    frameAt(f.forehead, f.ang, fw, () => { triEar(-1, 0, "#e8742a", "#fff0e0", "#2b1a10"); triEar(1, 0, "#e8742a", "#fff0e0", "#2b1a10"); });
+    frameAt(f.nose, f.ang, fw, () => { ctx.fillStyle = "#1a1a1f"; ctx.beginPath(); ctx.ellipse(0, 0, 0.055, 0.038, 0, 0, 7); ctx.fill(); });
+    whiskers(f, "#ffffff", Math.sin(s.t * 2) * 0.008);
+    const base = toScr(f, f.eyeC, 0.8, 1.15);
+    const A = toScr(f, f.eyeC, 1.35 + 0.22 * Math.sin(s.t * 4), 0.75);
+    const p = s.tail = s.tail || { x: A.x, y: A.y, vx: 0, vy: 0 };
+    springStep(p, A, 30, 3.5, 2 * fw, dt);
+    const dx = p.x - base.x, dy = p.y - base.y, d = Math.hypot(dx, dy) || 1, L = 0.75 * fw;
+    p.x = base.x + dx * L / d; p.y = base.y + dy * L / d;
+    softEar(base, p, 0.06 * fw, 0.2 * fw, "#e8742a", "#ffd9b0");
+    ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.arc(p.x, p.y, 0.1 * fw, 0, 7); ctx.fill();
+  },
+
+  /* medveď: okrúhle uši a svetlý ňufáčik */
+  bear(f) {
+    frameAt(f.forehead, f.ang, f.faceW, () => {
+      for (const sd of [-1, 1]) {
+        ctx.fillStyle = "#7a4a21"; ctx.beginPath(); ctx.arc(sd * 0.36, -0.03, 0.14, 0, 7); ctx.fill();
+        ctx.fillStyle = "#c58a5a"; ctx.beginPath(); ctx.arc(sd * 0.36, -0.03, 0.075, 0, 7); ctx.fill();
+      }
+    });
+    frameAt(f.nose, f.ang, f.faceW, () => {
+      ctx.fillStyle = "rgba(214,170,120,.55)"; ctx.beginPath(); ctx.ellipse(0, 0.015, 0.2, 0.13, 0, 0, 7); ctx.fill();
+      ctx.fillStyle = "#2b1a10"; ctx.beginPath(); ctx.ellipse(0, -0.01, 0.075, 0.05, 0, 0, 7); ctx.fill();
+      ctx.fillStyle = "rgba(255,255,255,.5)"; ctx.beginPath(); ctx.ellipse(-0.02, -0.025, 0.02, 0.01, 0, 0, 7); ctx.fill();
+    });
+  },
+
+  /* panda: čierne uši, fľaky okolo očí, čierny nos */
+  panda(f) {
+    frameAt(f.forehead, f.ang, f.faceW, () => {
+      for (const sd of [-1, 1]) { ctx.fillStyle = "#15151a"; ctx.beginPath(); ctx.arc(sd * 0.37, -0.03, 0.13, 0, 7); ctx.fill(); }
+    });
+    frameAt(f.eyeC, f.ang, f.u, () => {
+      ctx.fillStyle = "rgba(15,15,20,.92)";
+      for (const sd of [-1, 1]) {
+        const cx = sd * 0.335, cy = 0.03;
+        ctx.beginPath(); ctx.ellipse(cx, cy, 0.3, 0.32, sd * 0.4, 0, 7); ctx.closePath();
+        ctx.moveTo(cx + 0.16, cy - 0.01); ctx.ellipse(cx, cy - 0.01, 0.16, 0.1, 0, 0, 7);
+        ctx.fill("evenodd");
+      }
+    });
+    frameAt(f.nose, f.ang, f.faceW, () => { ctx.fillStyle = "#15151a"; ctx.beginPath(); ctx.ellipse(0, 0, 0.06, 0.04, 0, 0, 7); ctx.fill(); });
+  },
+
+  /* sob Rudolf: parohy sa kývajú, červený nos svieti a pulzuje */
+  reindeer(f, s, dt) {
+    s.t = (s.t || 0) + dt;
+    const fw = f.faceW, up = f.up;
+    const A = { x: f.forehead.x + up.x * 0.55 * fw, y: f.forehead.y + up.y * 0.55 * fw };
+    const p = s.sw = s.sw || { x: A.x, y: A.y, vx: 0, vy: 0 };
+    springStep(p, A, 90, 7, 0, dt);
+    const sway = Math.max(-0.4, Math.min(0.4, (p.x - A.x) / fw * 1.3));
+    frameAt(f.forehead, f.ang + sway, fw, () => {
+      ctx.strokeStyle = "#7a4a21"; ctx.lineWidth = 0.045; ctx.lineCap = "round";
+      for (const sd of [-1, 1]) {
+        ctx.beginPath(); ctx.moveTo(sd * 0.18, -0.02); ctx.quadraticCurveTo(sd * 0.32, -0.35, sd * 0.24, -0.78); ctx.stroke();
+        for (const [x1, y1, x2, y2] of [[0.27, -0.28, 0.5, -0.4], [0.29, -0.5, 0.52, -0.66], [0.26, -0.64, 0.12, -0.82]]) {
+          ctx.beginPath(); ctx.moveTo(sd * x1, y1); ctx.lineTo(sd * x2, y2); ctx.stroke();
+        }
+      }
+    });
+    const r = 0.07 * fw * (1 + 0.1 * Math.sin(s.t * 5));
+    ctx.save(); ctx.globalCompositeOperation = "lighter";
+    const g = ctx.createRadialGradient(f.nose.x, f.nose.y, 0, f.nose.x, f.nose.y, r * 3);
+    g.addColorStop(0, "rgba(255,70,70,.85)"); g.addColorStop(1, "rgba(255,0,0,0)");
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(f.nose.x, f.nose.y, r * 3, 0, 7); ctx.fill(); ctx.restore();
+    ctx.fillStyle = "#e11d2e"; ctx.beginPath(); ctx.arc(f.nose.x, f.nose.y, r, 0, 7); ctx.fill();
+    ctx.fillStyle = "rgba(255,255,255,.7)"; ctx.beginPath(); ctx.arc(f.nose.x - r * 0.35, f.nose.y - r * 0.35, r * 0.25, 0, 7); ctx.fill();
+  },
+
+  /* žaba: vypúlené oči na hlave, otvor ústa a jazykom chytíš mušku */
+  frog(f, s, dt) {
+    s.t = (s.t || 0) + dt;
+    const fw = f.faceW;
+    const F = toScr(f, f.eyeC, 1.05 + 0.08 * Math.sin(s.t * 2.3), -0.35 + 0.1 * Math.sin(s.t * 3.7));
+    const flyOn = s.t - (s.eat ?? -9) > 1.6;
+    const target = (f.mouthOpen > 0.06 && flyOn) ? 1 : 0;
+    s.tg = (s.tg || 0) + (target - (s.tg || 0)) * Math.min(1, dt * (target ? 10 : 6));
+    if (s.tg > 0.93 && flyOn) s.eat = s.t;
+    if (s.tg > 0.02) {
+      const tip = { x: f.mouthC.x + (F.x - f.mouthC.x) * s.tg, y: f.mouthC.y + (F.y - f.mouthC.y) * s.tg };
+      ctx.strokeStyle = "#ff6f91"; ctx.lineCap = "round"; ctx.lineWidth = 0.05 * fw;
+      ctx.beginPath(); ctx.moveTo(f.mouthC.x, f.mouthC.y); ctx.lineTo(tip.x, tip.y); ctx.stroke();
+      ctx.fillStyle = "#ff6f91"; ctx.beginPath(); ctx.arc(tip.x, tip.y, 0.035 * fw, 0, 7); ctx.fill();
+    }
+    if (flyOn) {
+      frameAt(F, 0, fw * 0.03, () => {
+        const w = 0.3 + 0.7 * Math.abs(Math.sin(s.t * 40));
+        ctx.fillStyle = "rgba(255,255,255,.7)";
+        ctx.beginPath(); ctx.ellipse(-0.4, -0.8 * w, 0.4, 0.8 * w, -0.3, 0, 7); ctx.fill();
+        ctx.beginPath(); ctx.ellipse(0.4, -0.8 * w, 0.4, 0.8 * w, 0.3, 0, 7); ctx.fill();
+        ctx.fillStyle = "#222"; ctx.beginPath(); ctx.ellipse(0, 0, 0.8, 1.1, 0, 0, 7); ctx.fill();
+      });
+    }
+    const blink = (s.t % 3.2) < 0.15;
+    for (const sd of [-1, 1]) {
+      const e = toScr(f, f.forehead, sd * 0.24, -0.07), R = 0.15 * fw;
+      ctx.fillStyle = "#5cb85c"; ctx.strokeStyle = "#3d8b3d"; ctx.lineWidth = fw * 0.012;
+      ctx.beginPath(); ctx.arc(e.x, e.y, R, 0, 7); ctx.fill(); ctx.stroke();
+      if (!blink) {
+        ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.arc(e.x, e.y, R * 0.75, 0, 7); ctx.fill();
+        const dx = F.x - e.x, dy = F.y - e.y, d = Math.hypot(dx, dy) || 1, o = R * 0.3;
+        ctx.fillStyle = "#111"; ctx.beginPath(); ctx.arc(e.x + dx / d * o, e.y + dy / d * o, R * 0.38, 0, 7); ctx.fill();
+        ctx.fillStyle = "rgba(255,255,255,.85)"; ctx.beginPath(); ctx.arc(e.x + dx / d * o - R * 0.12, e.y + dy / d * o - R * 0.12, R * 0.1, 0, 7); ctx.fill();
+      }
+    }
+  },
+
+  /* bzučiace včely okolo hlavy */
+  bees(f, s, dt, W, H) {
+    s.t = (s.t || 0) + dt;
+    const fw = f.faceW;
+    const items = [0, 1, 2, 3, 4, 5].map(i => {
+      const ph = i * 1.1, sp = 0.9 + i * 0.15, th = sp * s.t + ph;
+      const x = 0.9 * Math.sin(th) + 0.12 * Math.sin(5 * s.t + i), y = -0.25 + 0.55 * Math.sin(0.8 * sp * s.t + 1.9 * ph) + 0.1 * Math.cos(7 * s.t + ph);
+      const z = Math.cos(th), dir = z >= 0 ? 1 : -1, p = toScr(f, f.forehead, x, y);
+      const flap = Math.abs(Math.sin(s.t * 60 + i));
+      return { z, draw: () => frameAt(p, f.ang + 0.2 * Math.sin(s.t * 5 + ph), fw * 0.045 * (1 + 0.3 * z), () => { ctx.scale(dir, 1); drawBee(flap); }) };
+    });
+    drawOrbiters(f, items, W, H);
+  },
+
+  /* rybičky plávajú okolo hlavy a púšťajú bubliny (aj z úst) */
+  fish(f, s, dt, W, H) {
+    s.t = (s.t || 0) + dt;
+    const fw = f.faceW;
+    const cols = ["#ff9f43", "#4dc3ff", "#ff6b9d", "#ffd23f", "#7cf5b0"];
+    const items = cols.map((c, i) => {
+      const ph = i * 1.25, sp = 0.65 + i * 0.12, th = sp * s.t + ph;
+      const x = 0.9 * Math.sin(th), y = -0.2 + 0.45 * Math.sin(0.7 * sp * s.t + 1.6 * ph);
+      const z = Math.cos(th), dir = z >= 0 ? 1 : -1, p = toScr(f, f.forehead, x, y);
+      if (Math.random() < dt * 2) bubbles.push({ x: p.x, y: p.y, r: rnd(0.012, 0.025) * fw, v: rnd(0.3, 0.6) * fw, t: 0, life: 2, s: rnd(0, 6) });
+      const sw = Math.sin(s.t * 9 + ph);
+      return { z, draw: () => frameAt(p, f.ang, fw * 0.06 * (1 + 0.3 * z), () => { ctx.scale(dir, 1); drawFish(c, sw); }) };
+    });
+    drawOrbiters(f, items, W, H);
+    if (f.mouthOpen > 0.05 && Math.random() < dt * 25)
+      bubbles.push({ x: f.mouthC.x, y: f.mouthC.y, r: rnd(0.02, 0.045) * fw, v: rnd(0.4, 0.8) * fw, t: 0, life: 2.2, s: rnd(0, 6) });
+    if (bubbles.length > 250) bubbles.splice(0, bubbles.length - 250);
+  },
+});
+
+function drawBubbles(dt) {
+  ctx.save();
+  for (const p of bubbles) {
+    p.t += dt; p.y -= p.v * dt; p.x += Math.sin(p.t * 4 + p.s) * p.r * dt * 3;
+    const a = 1 - p.t / p.life;
+    if (a <= 0) { p.dead = true; continue; }
+    ctx.globalAlpha = a; ctx.strokeStyle = "rgba(255,255,255,.9)"; ctx.lineWidth = Math.max(1, p.r * 0.12);
+    ctx.fillStyle = "rgba(170,225,255,.25)"; ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, 7); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = "rgba(255,255,255,.9)"; ctx.beginPath(); ctx.arc(p.x - p.r * 0.35, p.y - p.r * 0.35, p.r * 0.2, 0, 7); ctx.fill();
+  }
+  bubbles = bubbles.filter(p => !p.dead);
+  ctx.restore();
+}
+
 function drawFire(dt) {
   ctx.save(); ctx.globalCompositeOperation = "lighter";
   for (const p of fireP) {
@@ -872,6 +1152,7 @@ function frame() {
     if (!lastFaces.length) statusEl.textContent = "Nájdi tvár v zábere 🙂";
   }
   if (fireP.length) drawFire(dt);
+  if (bubbles.length) drawBubbles(dt);
   drawParticles();
 }
 
